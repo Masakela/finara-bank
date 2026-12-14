@@ -25,9 +25,11 @@ CREATE TABLE customers (
   first_name    TEXT        NOT NULL,
   last_name     TEXT        NOT NULL,
   email         TEXT        NOT NULL,
-  phone         TEXT,
-  address       TEXT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  phone          TEXT,
+  address        TEXT,
+  date_of_birth  DATE,                              -- collected at account opening (18+)
+  ssn            TEXT,                               -- 9 digits, stored unformatted (demo/synthetic only)
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Accounts — one customer has many accounts ---------------------------------

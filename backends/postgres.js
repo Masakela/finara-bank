@@ -11,7 +11,7 @@ const { hash, token, nowISO, codeOf, titleKind } = require('../util');
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS account_types(code TEXT PRIMARY KEY,name TEXT NOT NULL,apy_bps INTEGER NOT NULL DEFAULT 0,is_credit BOOLEAN NOT NULL DEFAULT FALSE);
-CREATE TABLE IF NOT EXISTS customers(customer_id BIGSERIAL PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,first_name TEXT NOT NULL,last_name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT,address TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS customers(customer_id BIGSERIAL PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,first_name TEXT NOT NULL,last_name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT,address TEXT,date_of_birth DATE,ssn TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS accounts(account_id BIGSERIAL PRIMARY KEY,customer_id BIGINT NOT NULL REFERENCES customers(customer_id) ON DELETE CASCADE,type_code TEXT NOT NULL REFERENCES account_types(code),balance_cents BIGINT NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'ACTIVE',opened_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_accounts_customer ON accounts(customer_id);
 CREATE TABLE IF NOT EXISTS transfers(transfer_id BIGSERIAL PRIMARY KEY,customer_id BIGINT NOT NULL REFERENCES customers(customer_id) ON DELETE CASCADE,from_account_id BIGINT NOT NULL REFERENCES accounts(account_id),to_account_id BIGINT NOT NULL REFERENCES accounts(account_id),amount_cents BIGINT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -76,14 +76,31 @@ function create({ pool: injected } = {}) {
         ];
         for (const t of seed) await q(`INSERT INTO transactions(account_id,kind,description,amount_cents,balance_after_cents,transfer_id) VALUES($1,$2,$3,$4,$5,$6)`, t);
       }
+      // Load the accounts dataset (data/accounts.csv) once on a persistent DB — idempotent via first id.
+      try {
+        const ds = require('../seed-data').parseAccounts();
+        if (ds && ds.accounts.length && !(await q('SELECT 1 FROM accounts WHERE account_id=$1', [ds.accounts[0].account_id])).length) {
+          const pw = hash(ds.password); const map = {};
+          for (const c of ds.customers) {
+            let un = c.username, k = 1;
+            while ((await q('SELECT 1 FROM customers WHERE LOWER(username)=LOWER($1)', [un])).length) un = c.username + (++k);
+            map[c.cid] = (await q('INSERT INTO customers(username,password_hash,first_name,last_name,email,ssn) VALUES($1,$2,$3,$4,$5,$6) RETURNING customer_id', [un, pw, c.first, c.last, c.email, c.ssn]))[0].customer_id;
+          }
+          for (const a of ds.accounts) {
+            await q('INSERT INTO accounts(account_id,customer_id,type_code,balance_cents,status,opened_at) VALUES($1,$2,$3,$4,$5,$6)', [a.account_id, map[a.customer_id], a.type_code, a.balance_cents, a.status, a.opened_at]);
+          }
+          console.log(`Seeded ${ds.accounts.length} accounts for ${ds.customers.length} customers from data/accounts.csv`);
+        }
+      } catch (e) { console.error('dataset seed skipped:', e.message); }
     },
 
     async resolveUser(sid) {
       if (!sid) return null;
-      const rows = await q(`SELECT c.customer_id AS id,c.username,c.first_name,c.last_name,c.email,c.phone,c.address
+      const rows = await q(`SELECT c.customer_id AS id,c.username,c.first_name,c.last_name,c.email,c.phone,c.address,to_char(c.date_of_birth,'YYYY-MM-DD') AS dob,c.ssn,
+        (SELECT a.account_id FROM accounts a WHERE a.customer_id = c.customer_id ORDER BY a.account_id LIMIT 1) AS primary_acct
         FROM sessions s JOIN customers c ON c.customer_id = s.customer_id WHERE s.session_id = $1`, [sid]);
       const r = rows[0];
-      return r && { id: String(r.id), username: r.username, firstName: r.first_name, lastName: r.last_name, email: r.email, phone: r.phone, address: r.address };
+      return r && { id: String(r.id), username: r.username, firstName: r.first_name, lastName: r.last_name, email: r.email, phone: r.phone, address: r.address, dob: r.dob, ssn: r.ssn, primaryAcct: r.primary_acct ? String(r.primary_acct) : null };
     },
     async login(username, password) {
       const rows = await q(`SELECT customer_id AS id, password_hash FROM customers WHERE LOWER(username) = LOWER($1)`, [String(username || '')]);
@@ -94,12 +111,12 @@ function create({ pool: injected } = {}) {
       return sid;
     },
     async logout(sid) { if (sid) await q(`DELETE FROM sessions WHERE session_id = $1`, [sid]); },
-    async register({ firstName, lastName, email, username, password, depositCents = 0 }) {
+    async register({ firstName, lastName, email, username, password, phone = null, address = null, dob = null, ssn = null, depositCents = 0 }) {
       const dup = await q(`SELECT 1 FROM customers WHERE LOWER(username) = LOWER($1)`, [username]);
       if (dup.length) return { error: 'That username is already taken.' };
       const sid = token();
       await withClient(async (c) => {
-        const uid = (await c.query(`INSERT INTO customers(username,password_hash,first_name,last_name,email) VALUES($1,$2,$3,$4,$5) RETURNING customer_id`, [username, hash(password), firstName, lastName, email])).rows[0].customer_id;
+        const uid = (await c.query(`INSERT INTO customers(username,password_hash,first_name,last_name,email,phone,address,date_of_birth,ssn) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING customer_id`, [username, hash(password), firstName, lastName, email, phone, address, dob, ssn])).rows[0].customer_id;
         const chk = (await c.query(`INSERT INTO accounts(customer_id,type_code,balance_cents) VALUES($1,'CHK',0) RETURNING account_id`, [uid])).rows[0].account_id;
         if (depositCents > 0) { await c.query(`UPDATE accounts SET balance_cents=$1 WHERE account_id=$2`, [depositCents, chk]); await post(c, chk, 'DEPOSIT', 'Opening deposit', depositCents, depositCents); }
         await c.query(`INSERT INTO sessions(session_id,customer_id) VALUES($1,$2)`, [sid, uid]);

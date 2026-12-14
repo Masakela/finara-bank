@@ -13,7 +13,7 @@ const bug = (id) => _DEF.has('all') || _DEF.has(id);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS account_types(code TEXT PRIMARY KEY,name TEXT NOT NULL,apy_bps INTEGER NOT NULL DEFAULT 0,is_credit INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS customers(customer_id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,first_name TEXT NOT NULL,last_name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT,address TEXT,created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS customers(customer_id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,first_name TEXT NOT NULL,last_name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT,address TEXT,date_of_birth TEXT,ssn TEXT,created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS accounts(account_id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER NOT NULL REFERENCES customers(customer_id) ON DELETE CASCADE,type_code TEXT NOT NULL REFERENCES account_types(code),balance_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN('ACTIVE','CLOSED')),opened_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_accounts_customer ON accounts(customer_id);
 CREATE TABLE IF NOT EXISTS transfers(transfer_id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER NOT NULL REFERENCES customers(customer_id),from_account_id INTEGER NOT NULL REFERENCES accounts(account_id),to_account_id INTEGER NOT NULL REFERENCES accounts(account_id),amount_cents INTEGER NOT NULL CHECK(amount_cents>0),created_at TEXT NOT NULL DEFAULT (datetime('now')),CHECK(from_account_id<>to_account_id));
@@ -61,13 +61,30 @@ function create({ file = process.env.SQLITE_FILE || ':memory:' } = {}) {
         ];
         for (const t of seedTxns) run('INSERT INTO transactions(account_id,kind,description,amount_cents,balance_after_cents,transfer_id) VALUES(?,?,?,?,?,?)', t);
       }
+      // Load the accounts dataset (data/accounts.csv) on every boot — idempotent via the first id.
+      try {
+        const seed = require('../seed-data').parseAccounts();
+        if (seed && seed.accounts.length && !get('SELECT 1 x FROM accounts WHERE account_id=?', [Number(seed.accounts[0].account_id)])) {
+          const pw = hash(seed.password); const map = {};
+          for (const c of seed.customers) {
+            let un = c.username, n = 1;
+            while (get('SELECT 1 x FROM customers WHERE LOWER(username)=LOWER(?)', [un])) un = c.username + (++n);
+            map[c.cid] = run('INSERT INTO customers(username,password_hash,first_name,last_name,email,ssn) VALUES(?,?,?,?,?,?)', [un, pw, c.first, c.last, c.email, c.ssn]).lastInsertRowid;
+          }
+          for (const a of seed.accounts) {
+            run('INSERT INTO accounts(account_id,customer_id,type_code,balance_cents,status,opened_at) VALUES(?,?,?,?,?,?)', [Number(a.account_id), map[a.customer_id], a.type_code, a.balance_cents, a.status, a.opened_at]);
+          }
+          console.log(`Seeded ${seed.accounts.length} accounts for ${seed.customers.length} customers from data/accounts.csv`);
+        }
+      } catch (e) { console.error('dataset seed skipped:', e.message); }
     },
 
     async resolveUser(sid) {
       if (!sid) return null;
-      const r = get(`SELECT c.customer_id id,c.username,c.first_name firstName,c.last_name lastName,c.email,c.phone,c.address
+      const r = get(`SELECT c.customer_id id,c.username,c.first_name firstName,c.last_name lastName,c.email,c.phone,c.address,c.date_of_birth dob,c.ssn,
+        (SELECT a.account_id FROM accounts a WHERE a.customer_id=c.customer_id ORDER BY a.account_id LIMIT 1) primaryAcct
         FROM sessions s JOIN customers c ON c.customer_id=s.customer_id WHERE s.session_id=?`, [sid]);
-      return r && { id: String(r.id), username: r.username, firstName: r.firstName, lastName: r.lastName, email: r.email, phone: r.phone, address: r.address };
+      return r && { id: String(r.id), username: r.username, firstName: r.firstName, lastName: r.lastName, email: r.email, phone: r.phone, address: r.address, dob: r.dob, ssn: r.ssn, primaryAcct: r.primaryAcct ? String(r.primaryAcct) : null };
     },
     async login(username, password) {
       const r = get('SELECT customer_id id,password_hash FROM customers WHERE LOWER(username)=LOWER(?)', [String(username || '')]);
@@ -75,10 +92,10 @@ function create({ file = process.env.SQLITE_FILE || ':memory:' } = {}) {
       const sid = token(); run('INSERT INTO sessions(session_id,customer_id) VALUES(?,?)', [sid, r.id]); return sid;
     },
     async logout(sid) { if (sid) run('DELETE FROM sessions WHERE session_id=?', [sid]); },
-    async register({ firstName, lastName, email, username, password, depositCents = 0 }) {
+    async register({ firstName, lastName, email, username, password, phone = null, address = null, dob = null, ssn = null, depositCents = 0 }) {
       // D3: duplicate-username check is case-sensitive, so "Demo" slips past an existing "demo"
       if (get(bug('D3') ? 'SELECT 1 x FROM customers WHERE username=?' : 'SELECT 1 x FROM customers WHERE LOWER(username)=LOWER(?)', [username])) return { error: 'That username is already taken.' };
-      const uid = run('INSERT INTO customers(username,password_hash,first_name,last_name,email) VALUES(?,?,?,?,?)', [username, hash(password), firstName, lastName, email]).lastInsertRowid;
+      const uid = run('INSERT INTO customers(username,password_hash,first_name,last_name,email,phone,address,date_of_birth,ssn) VALUES(?,?,?,?,?,?,?,?,?)', [username, hash(password), firstName, lastName, email, phone, address, dob, ssn]).lastInsertRowid;
       const chk = run('INSERT INTO accounts(customer_id,type_code,balance_cents) VALUES(?,?,0)', [uid, 'CHK']).lastInsertRowid;
       if (depositCents > 0) { setBal(chk, depositCents); postTxn(chk, 'DEPOSIT', 'Opening deposit', depositCents, balOf(chk)); }
       const sid = token(); run('INSERT INTO sessions(session_id,customer_id) VALUES(?,?)', [sid, uid]); return { sid };

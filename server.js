@@ -70,6 +70,50 @@ function digitsOf(raw, { label = 'Value', required = true, min = 0, max = 0 } = 
   if (max && s.length > max) return { error: `${label} must be at most ${max} digits.` };
   return { value: s };
 }
+// Phone: allow common separators but require 10–15 actual digits.
+function phoneOf(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { error: 'Phone number is required.' };
+  if (!/^[0-9()+\-.\s]+$/.test(s)) return { error: 'Phone number may contain only digits and ( ) + - . and spaces.' };
+  const d = s.replace(/\D/g, '');
+  if (d.length < 10) return { error: 'Enter a valid phone number (at least 10 digits).' };
+  if (d.length > 15) return { error: 'Phone number is too long.' };
+  return { value: s };
+}
+// Date of birth: required, a real past date, and at least 18 years old.
+function dobOf(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { error: 'Date of birth is required.' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return { error: 'Enter your date of birth as YYYY-MM-DD.' };
+  const d = new Date(s + 'T00:00:00');
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return { error: 'Enter a valid date of birth.' };
+  const today = new Date();
+  if (d > today) return { error: 'Date of birth can’t be in the future.' };
+  let age = today.getFullYear() - d.getFullYear();
+  const m = today.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < d.getDate())) age--;
+  if (age < 18) return { error: 'You must be at least 18 years old to open an account.' };
+  if (age > 120) return { error: 'Enter a valid date of birth.' };
+  return { value: s };
+}
+// SSN: accept XXX-XX-XXXX (dashes optional) in the UI; store digits only. Rejects the parts
+// the SSA never issues so the format check is meaningful. Synthetic/test values only.
+function ssnOf(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { error: 'Social Security number is required.' };
+  if (!/^\d{3}-?\d{2}-?\d{4}$/.test(s)) return { error: 'Enter a valid SSN in the format XXX-XX-XXXX.' };
+  const d = s.replace(/\D/g, '');
+  const area = d.slice(0, 3), group = d.slice(3, 5), serial = d.slice(5);
+  if (area === '000' || area === '666' || area[0] === '9') return { error: 'That SSN is not valid (area number).' };
+  if (group === '00') return { error: 'That SSN is not valid (group number).' };
+  if (serial === '0000') return { error: 'That SSN is not valid (serial number).' };
+  return { value: d };
+}
+const maskSsn = (d) => (d && String(d).length >= 4) ? `•••-••-${String(d).slice(-4)}` : '—';
+// Only ever display an account by its last four digits (padded so short demo ids still show four).
+const last4 = (id) => String(id == null ? '' : id).padStart(4, '0').slice(-4);
+const US_STATES = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY','DC'];
+const stateOptions = (sel) => '<option value="">Choose a state…</option>' + US_STATES.map((s) => `<option value="${s}"${s === sel ? ' selected' : ''}>${s}</option>`).join('');
 
 // ---------------------------------------------------------------- http helpers
 function cookies(req) {
@@ -135,8 +179,9 @@ function validateUpload(file) {
 function layout(title, user, main, flash) {
   const bell = `<button type="button" class="icon-btn" data-qa="notifications" title="Notifications"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>`;
   const mail = `<button type="button" class="icon-btn" data-qa="messages" title="Messages"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v14H4z"/><path d="M4 7l8 6 8-6"/></svg></button>`;
+  const acctChip = user && user.primaryAcct ? `<span class="acct-chip" data-testid="header-acct" title="Your account">Acct ••••${last4(user.primaryAcct)}</span>` : '';
   const nav = user
-    ? `<a href="/dashboard">Accounts</a><a href="/transfer">Transfer</a><a href="/billpay">Bill Pay</a><a href="/transactions">Activity</a><a href="/loan">Loans</a><a href="/documents" data-testid="nav-documents">Documents</a><a href="/profile">Profile</a>${bell}${mail}<a class="ghost" href="/logout" data-testid="logout">Log out</a>`
+    ? `<a href="/dashboard">Accounts</a><a href="/transfer">Transfer</a><a href="/billpay">Bill Pay</a><a href="/transactions">Activity</a><a href="/loan">Loans</a><a href="/documents" data-testid="nav-documents">Documents</a><a href="/profile">Profile</a>${acctChip}${bell}${mail}<a class="ghost" href="/logout" data-testid="logout">Log out</a>`
     : `<div class="dropdown" data-testid="menu-products"><button type="button" class="dropbtn" data-qa="products-menu" aria-haspopup="true" aria-expanded="false">Products &#9662;</button><div class="dropdown-menu" role="menu"><a href="/services" role="menuitem" data-testid="menu-checking">Checking</a><a href="/services" role="menuitem" data-testid="menu-savings">Savings</a><a href="/calculator" role="menuitem" data-testid="menu-loans">Loans</a><a href="/rates" role="menuitem" data-testid="menu-rates">Rates &amp; offers</a></div></div><a href="/services">Personal</a><a href="/rates">Rates</a><a href="/faq">Help</a><a href="/about">About</a><a href="/login" data-testid="nav-login">Log in</a><a class="btn" href="/register" data-testid="nav-register">Open account</a>`;
   const flashHtml = flash ? `<div class="flash ${flash.kind}" data-testid="flash" role="status">${esc(flash.msg)}</div>` : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -153,6 +198,7 @@ nav{display:flex;align-items:center;gap:16px}
 nav a{color:#dce7f1;font-size:.92rem;white-space:nowrap}nav a:hover{color:#fff}
 nav a.btn,nav a.ghost{padding:7px 13px;border-radius:7px}
 nav .icon-btn{background:transparent;border:0;color:#dce7f1;cursor:pointer;padding:4px;margin:0;display:inline-flex;align-items:center}nav .icon-btn:hover{color:#fff}
+nav .acct-chip{background:#17507f;color:#bfe8e4;padding:4px 11px;border-radius:999px;font-size:.78rem;font-weight:700;letter-spacing:.02em;white-space:nowrap;font-variant-numeric:tabular-nums}
 nav a.btn{background:var(--teal);color:#042b2a;font-weight:700}nav a.ghost{border:1px solid #39597a;color:#fff}
 main{max-width:1040px;margin:0 auto;padding:26px 20px 56px}
 h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.15rem;margin:26px 0 12px}
@@ -290,7 +336,7 @@ function field(label, name, opts = {}) {
 <input id="${name}" name="${name}" type="${type}" value="${esc(value)}"${ph ? ` placeholder="${esc(ph)}"` : ''}${testid ? ` data-testid="${testid}"` : ''} data-qa="field-${name}" data-field="${name}"${step ? ` step="${step}"` : ''}${required ? ' required' : ''}>`;
 }
 function accountOptions(uid, sel) {
-  return userAccounts(uid).map((a) => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${a.type} ••${a.id.slice(-4)} — ${money(a.balance)}</option>`).join('');
+  return userAccounts(uid).map((a) => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${a.type} ••••${last4(a.id)} — ${money(a.balance)}</option>`).join('');
 }
 
 // ---------------------------------------------------------------- pages (public)
@@ -452,13 +498,26 @@ function pageLogin(user, flash, prefill = '') {
 }
 
 function pageRegister(user, flash, v = {}) {
-  const main = `<h1>Open an account</h1><p class="sub">Create your Finara login. A checking account is opened for you.</p>
-<div class="card" style="max-width:560px"><form method="POST" action="/register">
+  const main = `<h1>Open an account</h1><p class="sub">Tell us about yourself. A checking account is opened for you.</p>
+<div class="card" style="max-width:600px"><form method="POST" action="/register" data-testid="register-form">
+  <h2 style="margin-top:0" data-testid="personal-info-heading">Personal information</h2>
   <div class="grid">
     <div>${field('First name', 'firstName', { value: v.firstName, testid: 'reg-first' })}</div>
     <div>${field('Last name', 'lastName', { value: v.lastName, testid: 'reg-last' })}</div>
   </div>
+  <div class="grid">
+    <div>${field('Date of birth', 'dob', { type: 'date', value: v.dob, testid: 'reg-dob' })}</div>
+    <div>${field('Phone', 'phone', { type: 'tel', value: v.phone, ph: '(312) 555-0100', testid: 'reg-phone' })}</div>
+  </div>
   ${field('Email', 'email', { type: 'email', value: v.email, testid: 'reg-email' })}
+  ${field('Social Security number', 'ssn', { value: v.ssn, ph: '123-45-6789', testid: 'reg-ssn' })}
+  ${field('Street address', 'street', { value: v.street, ph: '123 Main St', testid: 'reg-street' })}
+  <div class="grid" style="grid-template-columns:2fr 1fr 1fr">
+    <div>${field('City', 'city', { value: v.city, testid: 'reg-city' })}</div>
+    <div><label for="state">State</label><select id="state" name="state" data-testid="reg-state" data-qa="field-state" data-field="state">${stateOptions(v.state)}</select></div>
+    <div>${field('ZIP code', 'zip', { value: v.zip, ph: '60601', testid: 'reg-zip' })}</div>
+  </div>
+  <h2 data-testid="login-heading">Login</h2>
   ${field('Username', 'username', { value: v.username, testid: 'reg-username' })}
   <div class="grid">
     <div>${field('Password', 'password', { type: 'password', testid: 'reg-password' })}</div>
@@ -474,19 +533,50 @@ function pageRegister(user, flash, v = {}) {
 function pageDashboard(user, flash) {
   const accs = userAccounts(user.id);
   const total = accs.reduce((s, a) => s + (a.type === 'Loan' ? 0 : a.balance), 0);
-  const rows = accs.map((a) => `<tr><td><a href="/transactions?account=${a.id}">${a.type} ••${a.id.slice(-4)}</a></td>
+  const rows = accs.map((a) => `<tr><td><a href="/account?id=${a.id}" data-testid="account-link-${a.id}">${a.type} ••••${last4(a.id)}</a></td>
     <td class="muted">${a.type === 'Loan' ? 'Loan balance' : 'Available'}</td>
-    <td class="num ${a.balance < 0 ? 'neg' : ''}" data-testid="balance-${a.id}">${money(a.balance)}</td></tr>`).join('');
+    <td class="num ${a.balance < 0 ? 'neg' : ''}" data-testid="balance-${a.id}">${money(a.balance)}</td>
+    <td><a href="/account?id=${a.id}" data-testid="view-account-${a.id}">Details →</a></td></tr>`).join('');
   const main = `<h1>Accounts overview</h1><p class="sub">Welcome back, ${esc(user.firstName)}.</p>
-<div class="card"><table><thead><tr><th>Account</th><th>Type</th><th class="num">Balance</th></tr></thead>
+<div class="card"><table><thead><tr><th>Account</th><th>Type</th><th class="num">Balance</th><th></th></tr></thead>
   <tbody>${rows}</tbody>
-  <tfoot><tr><th>Total deposits</th><th></th><th class="num" data-testid="total-balance">${money(total)}</th></tr></tfoot></table>
+  <tfoot><tr><th>Total deposits</th><th></th><th class="num" data-testid="total-balance">${money(total)}</th><th></th></tr></tfoot></table>
   <div class="right"><a class="button" href="/accounts/open" data-testid="open-account">Open new account</a></div></div>
 <div class="grid">
   <div class="card"><h2>Move money</h2><p class="muted">Transfer between your accounts or pay a bill.</p><a href="/transfer">Transfer funds →</a> &nbsp; <a href="/billpay">Pay a bill →</a></div>
   <div class="card"><h2>Recent activity</h2><p class="muted">Search and review every transaction.</p><a href="/transactions">View activity →</a></div>
 </div>`;
   return layout('Accounts', user, main, flash);
+}
+
+function pageAccountDetail(user, q, flash) {
+  // Owner-scoped: getAccounts(user.id) only returns this user's accounts, so find() scopes to the
+  // owner — a non-owned or unknown id falls through to 404 (no cross-customer access).
+  const acct = userAccounts().find((x) => String(x.id) === String(q.id));
+  if (!acct) return layout('Not found', user, '<h1>404</h1><p class="sub">No such account, or it isn\'t yours.</p><a href="/dashboard">Back to accounts</a>', flash);
+  const isLoan = acct.type === 'Loan';
+  const last4 = String(acct.id).padStart(4, '0').slice(-4);
+  const txns = accountTxns(acct.id).slice(0, 8);
+  const txRows = txns.length
+    ? txns.map((t) => `<tr><td class="muted">${t.date.slice(0, 10)}</td><td>${esc(t.description)}</td><td><span class="pill">${t.type}</span></td><td class="num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount)}</td><td class="num muted">${money(t.balanceAfter)}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted" data-testid="detail-no-txns">No transactions yet.</td></tr>';
+  const actions = isLoan ? '' : `<div class="card"><h2>Quick actions</h2>
+  <a class="button" href="/transfer" data-testid="detail-transfer">Transfer</a>
+  <a class="button" href="/billpay" data-testid="detail-billpay" style="margin-left:8px">Pay a bill</a>
+  <a class="button" href="/documents/statement.csv?account=${acct.id}" data-testid="detail-statement" style="margin-left:8px" download>Download statement</a></div>`;
+  const main = `<p class="muted"><a href="/dashboard" data-testid="back-to-accounts">&larr; Accounts</a></p>
+<h1 data-testid="account-detail">${acct.type} account</h1>
+<p class="sub" data-testid="acct-number">Account number &bull;&bull;&bull;&bull;${last4}</p>
+<div class="tiles">
+  <div class="card tile"><div class="n ${acct.balance < 0 ? 'neg' : ''}" data-testid="acct-balance">${money(acct.balance)}</div><div class="l">${isLoan ? 'Loan balance' : 'Available balance'}</div></div>
+  <div class="card tile"><div class="n" data-testid="acct-type">${acct.type}</div><div class="l">Account type</div></div>
+  <div class="card tile"><div class="n" data-testid="acct-status">${isLoan ? 'Loan' : 'Active'}</div><div class="l">Status</div></div>
+</div>
+<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 style="margin:0">Recent activity</h2><a href="/transactions?account=${acct.id}" data-testid="detail-view-all">View all &rarr;</a></div>
+  <table data-testid="detail-recent"><thead><tr><th>Date</th><th>Description</th><th>Type</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead><tbody>${txRows}</tbody></table>
+</div>
+${actions}`;
+  return layout(`${acct.type} account`, user, main, flash);
 }
 
 function pageOpenAccount(user, flash) {
@@ -542,7 +632,7 @@ function pageTransactions(user, q, flash) {
   const rows = list.length ? list.map((t) => `<tr><td class="muted">${t.date.slice(0, 10)}</td><td>${bug('D5') ? t.description : esc(t.description)}</td><td><span class="pill">${t.type}</span></td>
     <td class="num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount)}</td><td class="num muted">${money(t.balanceAfter)}</td></tr>`).join('')
     : `<tr><td colspan="5" class="muted" data-testid="no-txns">${filterErr ? 'Fix the filter above to see results.' : 'No transactions match your search.'}</td></tr>`;
-  const opts = accs.map((a) => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${a.type} ••${a.id.slice(-4)}</option>`).join('');
+  const opts = accs.map((a) => `<option value="${a.id}"${a.id === sel ? ' selected' : ''}>${a.type} ••••${last4(a.id)}</option>`).join('');
   const main = `<h1>Account activity</h1><p class="sub">Search and review transactions.</p>
 <div class="card"><form method="GET" action="/transactions" class="grid" style="grid-template-columns:2fr 1fr 1fr auto;align-items:end;gap:12px">
   <div><label for="account">Account</label><select id="account" name="account" data-testid="txn-account">${opts}</select></div>
@@ -560,6 +650,11 @@ function pageProfile(user, flash) {
   const main = `<h1>Profile &amp; contact info</h1><p class="sub">Keep your details up to date.</p>
 <div class="card" style="max-width:560px"><form method="POST" action="/profile">
   <div class="grid"><div>${field('First name', 'firstName', { value: user.firstName, testid: 'prof-first' })}</div><div>${field('Last name', 'lastName', { value: user.lastName, testid: 'prof-last' })}</div></div>
+  <div class="grid">
+    <div><label for="dob">Date of birth</label><input id="dob" type="text" value="${esc(user.dob || '—')}" data-testid="prof-dob" data-qa="field-dob" readonly aria-readonly="true" style="background:#f1f5f9;color:var(--muted);cursor:not-allowed"></div>
+    <div><label for="ssn">Social Security number</label><input id="ssn" type="text" value="${esc(maskSsn(user.ssn))}" data-testid="prof-ssn" data-qa="field-ssn" readonly aria-readonly="true" style="background:#f1f5f9;color:var(--muted);cursor:not-allowed"></div>
+  </div>
+  <p class="muted" style="margin:4px 0 0;font-size:.8rem">Date of birth and SSN can't be changed here — contact support to update them.</p>
   ${field('Email', 'email', { type: 'email', value: user.email, testid: 'prof-email' })}
   ${field('Phone', 'phone', { value: user.phone, required: false, testid: 'prof-phone' })}
   ${field('Address', 'address', { value: user.address, required: false, testid: 'prof-address' })}
@@ -682,7 +777,7 @@ const server = http.createServer(async (req, res) => {
   const q = Object.fromEntries(u.searchParams);
   const user = await store.resolveUser(cookies(req).sid);
   const flash = q.ok ? { kind: 'ok', msg: q.ok } : q.err ? { kind: 'err', msg: q.err } : q.warn ? { kind: 'warn', msg: q.warn } : null;
-  const gated = ['/dashboard', '/accounts/open', '/transfer', '/billpay', '/transactions', '/profile', '/loan', '/documents', '/documents/statement.csv', '/documents/download'];
+  const gated = ['/dashboard', '/account', '/accounts/open', '/transfer', '/billpay', '/transactions', '/profile', '/loan', '/documents', '/documents/statement.csv', '/documents/download'];
   if (gated.includes(path) && !user) return redirect(res, '/login?warn=' + encodeURIComponent('Please log in to continue.'));
 
   // ---- GET pages
@@ -697,6 +792,13 @@ const server = http.createServer(async (req, res) => {
       case '/login': return send(res, pageLogin(user, flash));
       case '/register': return send(res, pageRegister(user, flash));
       case '/dashboard': { _ACCS = await store.getAccounts(user.id); return send(res, pageDashboard(user, flash)); }
+      case '/account': {
+        const a = await store.getAccounts(user.id); _ACCS = a;
+        const owns = a.find((x) => String(x.id) === String(q.id)); // owner-scoped: only this user's accounts
+        if (!owns) return send(res, layout('Not found', user, '<h1>404</h1><p class="sub">No such account, or it isn\'t yours.</p><a href="/dashboard">Back to accounts</a>'), 404);
+        _TXNS = { [q.id]: await store.getTransactions(user.id, q.id) };
+        return send(res, pageAccountDetail(user, q, flash));
+      }
       case '/accounts/open': { _ACCS = await store.getAccounts(user.id); return send(res, pageOpenAccount(user, flash)); }
       case '/transfer': { _ACCS = await store.getAccounts(user.id); return send(res, pageTransfer(user, flash)); }
       case '/billpay': { _ACCS = await store.getAccounts(user.id); return send(res, pageBillpay(user, flash)); }
@@ -757,13 +859,26 @@ const server = http.createServer(async (req, res) => {
       if (f.password !== f.confirm) return send(res, pageRegister(user, { kind: 'err', msg: 'Passwords do not match.' }, f), 400);
       const regEmail = emailOf(f.email);
       if (regEmail.error) return send(res, pageRegister(user, { kind: 'err', msg: regEmail.error }, f), 400);
+      // Personal information
+      const dob = dobOf(f.dob);
+      if (dob.error) return send(res, pageRegister(user, { kind: 'err', msg: dob.error }, f), 400);
+      const phone = phoneOf(f.phone);
+      if (phone.error) return send(res, pageRegister(user, { kind: 'err', msg: phone.error }, f), 400);
+      const ssn = ssnOf(f.ssn);
+      if (ssn.error) return send(res, pageRegister(user, { kind: 'err', msg: ssn.error }, f), 400);
+      if (!String(f.street || '').trim()) return send(res, pageRegister(user, { kind: 'err', msg: 'Street address is required.' }, f), 400);
+      if (!String(f.city || '').trim()) return send(res, pageRegister(user, { kind: 'err', msg: 'City is required.' }, f), 400);
+      if (!US_STATES.includes(String(f.state || '').trim())) return send(res, pageRegister(user, { kind: 'err', msg: 'Please select a valid state.' }, f), 400);
+      const zip = digitsOf(f.zip, { label: 'ZIP code', min: 5, max: 5 });
+      if (zip.error) return send(res, pageRegister(user, { kind: 'err', msg: zip.error }, f), 400);
+      const address = `${f.street.trim()}, ${f.city.trim()}, ${f.state.trim()} ${zip.value}`;
       let dep = 0;
       if (String(f.deposit || '').trim() !== '') {
         const d = amountOf(f.deposit, { allowZero: true, label: 'Opening deposit' });
         if (d.error) return send(res, pageRegister(user, { kind: 'err', msg: d.error }, f), 400);
         dep = d.cents;
       }
-      const r = await store.register({ firstName: f.firstName, lastName: f.lastName, email: f.email, username: f.username, password: f.password, depositCents: dep });
+      const r = await store.register({ firstName: f.firstName, lastName: f.lastName, email: regEmail.value, username: f.username, password: f.password, phone: phone.value, address, dob: dob.value, ssn: ssn.value, depositCents: dep });
       if (r.error) return send(res, pageRegister(user, { kind: 'err', msg: r.error }, f), 409);
       return redirect(res, '/dashboard', { 'Set-Cookie': `sid=${r.sid}; Path=/; HttpOnly; SameSite=Lax` });
     }
